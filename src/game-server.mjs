@@ -17,10 +17,15 @@
 // reiniciar/dormir (Render Free), as salas somem — o cliente recebe
 // sala_nao_encontrada e volta ao menu com mensagem clara. Sem banco.
 //
-// ⚠️ O deck de tarefas abaixo segue o contrato/regras do harness. Quando o
-// servidor real for exportado do artifact (deck/coordenadas oficiais das 20
-// tarefas), troque DECK/CHAIN_TASKS pelos dados oficiais mantendo as rotas —
-// o cliente não deve saber se fala com Render, LAN ou servidor embutido.
+// Deck oficial de 20 tarefas (17 de deck + 3 só de cadeia), portado das
+// fontes do workspace: docs-jogo/tarefas.md (lista/cadeias/regras),
+// PROGRESS.md (deck de 17 instâncias únicas na Rodada 4; stands documentados
+// de varrer (9,2;-2,0) e da caçamba (1,95;6,80) r=0,45; raios do E
+// 0,75–0,95 m da Rodada 5) e moveis-separados/colisores_e_posicoes.json
+// (posições reais dos móveis; stand = ponto acessível em frente ao móvel).
+// ⚠️ Os stands exatos do artifact (rodada-14) só existem dentro dele; ao
+// exportar o client, conferir estes pontos contra os do jogo e ajustar aqui
+// se divergirem — as rotas/contrato não mudam.
 import http from "node:http";
 import { randomUUID, randomInt, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -36,25 +41,63 @@ const LOBBY_TTL_MS = 30 * 60_000;     // lobby parado expira
 const FINISHED_TTL_MS = 10 * 60_000;  // resultado expira
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // sem 0/O/1/I/L
 
-// Deck base (contrato do harness): instância única por tipo, cômodos distintos
-// nas marcadas iniciais. Substituir pelos dados oficiais na exportação.
+// Deck oficial: 17 instâncias únicas (tarefa feita não volta na partida),
+// compras na 1ª metade, marcadas iniciais em cômodos distintos (promote()).
+// x/z = stand onde o E funciona (validação de distância da conclusão);
+// marker = onde fica a bagunça/marcador quando difere do stand;
+// pickup/dropoff nas tarefas de carregar (conclusão validada no dropoff).
 const DECK = [
-  { type: "cozinhar", room: "cozinha", x: 2.0, z: 3.0 },
-  { type: "arrumar_cama", room: "quarto", x: -3.0, z: -2.0 },
-  { type: "varrer_sala", room: "sala", x: 5.0, z: 1.0 },
-  { type: "cha", room: "cozinha", x: 2.6, z: 3.4 },
-  { type: "lavar_roupa", room: "lavanderia", x: -4.0, z: 4.0 },
-  { type: "limpar_banheiro", room: "banheiro", x: -1.0, z: -4.0 },
-  { type: "tirar_lixo", room: "garagem", x: 8.0, z: 5.0 },
-  { type: "regar_plantas", room: "varanda", x: 9.0, z: -3.0 },
-  { type: "guardar_compras", room: "despensa", x: 1.0, z: 5.0 },
-  { type: "arrumar_sofa", room: "sala", x: 6.0, z: 0.0 },
+  { type: "guardar_compras", label: "Guardar as compras", kind: "carry", room: "despensa",
+    x: 15.9, z: -6.15, radius: 0.9, // prateleiras da despensa (15,28–16,94; -6,93)
+    pickup: { x: 1.95, z: 6.8, radius: 0.45 }, // caçamba da picape, só por trás
+    dropoff: { x: 15.9, z: -6.15, radius: 0.9 } },
+  { type: "arrumar_sofa", label: "Organizar o sofá", kind: "hold", room: "sala_estar",
+    x: 8.35, z: -2.7, radius: 0.9, marker: { x: 7.52, z: -2.7 } },
+  { type: "cozinhar", label: "Cozinhar no fogão", kind: "hold", room: "cozinha",
+    x: 16.05, z: -3.02, radius: 0.8, marker: { x: 16.825, z: -3.02 } },
+  { type: "arrumar_cama_casal", label: "Arrumar a cama de casal", kind: "hold", room: "quarto_principal",
+    x: 6.74, z: -8.55, radius: 0.95, marker: { x: 6.74, z: -9.75 } },
+  { type: "lavar_roupa", label: "Colocar roupa na máquina", kind: "hold", room: "lavanderia",
+    x: 16.0, z: -8.12, radius: 0.8, marker: { x: 16.78, z: -8.12 } },
+  { type: "arrumar_mesa", label: "Arrumar a mesa de jantar", kind: "hold", room: "sala_jantar",
+    x: 12.1, z: -2.35, radius: 0.95, marker: { x: 12.1, z: -3.55 } },
+  { type: "limpar_banheira", label: "Limpar a banheira", kind: "hold", room: "banheiro_1",
+    x: 11.3, z: -11.15, radius: 0.85, marker: { x: 11.3, z: -11.91 } },
+  { type: "organizar_garagem", label: "Organizar a garagem", kind: "hold", room: "garagem",
+    x: 1.25, z: -2.9, radius: 0.9, marker: { x: 0.405, z: -2.9 } },
+  { type: "varrer_sala", label: "Varrer a sala", kind: "hold", room: "sala_estar",
+    x: 9.2, z: -2.0, radius: 0.85, marker: { x: 9.2, z: -2.85 } }, // stand documentado (Rodada 9)
+  { type: "cha", label: "Fazer chá", kind: "hold", room: "cozinha",
+    x: 16.05, z: -2.36, radius: 0.75, marker: { x: 16.825, z: -2.36 } },
+  { type: "arrumar_cama_solteiro", label: "Arrumar a cama de solteiro", kind: "hold", room: "quarto_2",
+    x: 1.55, z: -11.25, radius: 0.9, marker: { x: 0.62, z: -11.25 } },
+  { type: "regar_plantas", label: "Regar as plantas", kind: "hold", room: "externo",
+    x: 10.75, z: 1.05, radius: 0.8, marker: { x: 10.75, z: 0.38 } },
+  { type: "lavar_louca", label: "Lavar a louça", kind: "hold", room: "cozinha",
+    x: 16.05, z: -1.42, radius: 0.8, marker: { x: 16.825, z: -1.42 } },
+  { type: "organizar_livros", label: "Organizar os livros", kind: "hold", room: "sala_estar",
+    x: 9.3, z: -4.55, radius: 0.8, marker: { x: 9.3, z: -5.16 } },
+  { type: "organizar_escrivaninha", label: "Organizar a escrivaninha", kind: "hold", room: "quarto_2",
+    x: 2.35, z: -10.4, radius: 0.8, marker: { x: 3.21, z: -10.4 } },
+  { type: "levar_caixa", label: "Levar a caixa para a sala", kind: "carry", room: "garagem",
+    x: 8.6, z: -3.4, radius: 0.9, // marca da sala (destino)
+    pickup: { x: 1.45, z: -0.45, radius: 0.8 }, // caixas da garagem (0,66; -0,45)
+    dropoff: { x: 8.6, z: -3.4, radius: 0.9 } },
+  { type: "organizar_pneus", label: "Organizar os pneus", kind: "hold", room: "garagem",
+    x: 3.9, z: -1.45, radius: 0.85, marker: { x: 3.9, z: -0.66 } },
 ];
+// Só nascem de cadeia (furando a fila, já marcadas): cozinhar/chá → louça
+// (empilha na instância do deck se ela estiver ativa), lavar louça →
+// guardar louça (50%), lavar roupa → tender (20 s) → guardar (30 s).
 const CHAIN_TASKS = {
-  lavar_louca: { room: "cozinha", x: 1.4, z: 3.2 },
-  guardar_louca: { room: "cozinha", x: 1.0, z: 2.6 },
-  tender_roupa: { room: "quintal", x: -5.0, z: 6.0 },
-  guardar_roupa: { room: "quarto", x: -3.6, z: -2.4 },
+  lavar_louca: { label: "Lavar a louça", kind: "hold", room: "cozinha",
+    x: 16.05, z: -1.42, radius: 0.8, marker: { x: 16.825, z: -1.42 } },
+  guardar_louca: { label: "Guardar a louça", kind: "hold", room: "cozinha",
+    x: 16.05, z: -0.44, radius: 0.8, marker: { x: 16.825, z: -0.44 } },
+  tender_roupa: { label: "Tender a roupa", kind: "hold", room: "lavanderia",
+    x: 15.15, z: -9.55, radius: 0.85, marker: { x: 15.15, z: -10.35 } },
+  guardar_roupa: { label: "Guardar a roupa", kind: "hold", room: "quarto_principal",
+    x: 6.5, z: -11.3, radius: 0.85, marker: { x: 6.5, z: -12.02 } },
 };
 
 const MIME = {
@@ -123,10 +166,15 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
   }
 
   function makeTask(def, depth = 0) {
-    return {
+    const task = {
       id: `${def.type}-${randomUUID().slice(0, 8)}`, type: def.type, room: def.room,
+      label: def.label ?? def.type, kind: def.kind ?? "hold",
       x: def.x, z: def.z, radius: def.radius ?? 0.85, stack: 1, depth, points: 100,
     };
+    if (def.marker) task.marker = { ...def.marker };
+    if (def.pickup) task.pickup = { ...def.pickup };
+    if (def.dropoff) task.dropoff = { ...def.dropoff };
+    return task;
   }
 
   function publicState(room) {
@@ -352,6 +400,9 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
       if (req.method === "POST" && action === "start") {
         if (player.playerId !== room.hostId) return err(req, res, 403, "somente_host");
         room.deck = DECK.map((d) => makeTask(d));
+        // Sacolas de compras escalam com a equipe: 4 solo / 6 dupla / 8 trio+.
+        const compras = room.deck.find((t) => t.type === "guardar_compras");
+        if (compras) compras.bags = room.players.length === 1 ? 4 : room.players.length === 2 ? 6 : 8;
         room.active = []; room.pending = []; room.completedTypes = []; room.score = 0;
         room.status = "playing"; room.pausedAt = null; room.finishedAt = 0;
         room.endsAt = Date.now() + MATCH_SEC * 1000;
