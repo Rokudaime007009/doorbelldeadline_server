@@ -135,6 +135,22 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
   // à origem, avisa a sala, migra o host e fecha a sala se esvaziar.
   // Sala solo pausada não expira ninguém (relógio congelado, ninguém é
   // prejudicado; o pause já se desfaz sozinho após 10 min em settle()).
+  // Regra do Douglas: segundo jogador sair encerra a partida, mas a
+  // sala continua — volta pro menu/lobby com o mesmo código pra outra
+  // pessoa entrar. Anfitrião sair derruba a sala (ver leave/pruneGhosts).
+  function resetRoomToLobby(room, noticeText) {
+    Object.assign(room, { phase: "lobby", score: 0, tasksDone: 0, tasks: [],
+      doneTypes: [], spawnedTypes: [], bonusAwarded: false, activeTarget: 3,
+      deckTotal: 0, endsAt: null, pausedAt: null, finishedAt: 0 });
+    for (const p of room.players) {
+      Object.assign(p, { carrying: null, carryCount: 0, carrySide: "",
+        actionType: null, actionProgress: 0, points: 0, tasksDone: 0, paused: false });
+    }
+    room.notice = noticeText;
+    room.noticeSeq += 1;
+    room.events.push({ kind: "match_ended_room_open", code: room.code });
+  }
+
   function pruneGhosts(room, now = Date.now()) {
     if (room.pausedAt) return [];
     const expired = room.players.filter((p) => now - p.lastSeenAt >= ghostGraceMs);
@@ -143,16 +159,14 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
     for (const p of expired) returnCarried(room, p);
     room.players = room.players.filter((p) => !expired.includes(p));
     for (const p of expired) room.events.push({ kind: "player_timeout", playerId: p.id });
-    if (room.players.length === 0) {
+    const hostExpired = expired.some((p) => p.id === wasHostId);
+    if (hostExpired || room.players.length === 0) {
+      // Anfitrião saiu/caiu de vez: a sala é derrubada automaticamente.
       rooms.delete(room.code);
     } else {
-      const newHost = room.players[0];
-      const hostExpired = expired.some((p) => p.id === wasHostId);
-      room.notice = hostExpired
-        ? `${expired[0].name} caiu — ${newHost.name} é o novo anfitrião.`
-        : `${expired[0].name} caiu da partida.`;
-      room.noticeSeq += 1;
-      if (hostExpired) room.events.push({ kind: "host_migrated", newHostId: newHost.id });
+      // Segundo jogador caiu: partida encerrada, sala volta ao lobby.
+      resetRoomToLobby(room,
+        `${expired[0].name} caiu — partida encerrada. Sala ${room.code} aberta para outra pessoa entrar.`);
     }
     return expired;
   }
@@ -685,25 +699,28 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
       }
 
       if (req.method === "POST" && action === "leave") {
-        const now = Date.now();
         const wasHost = room.players[0]?.id === player.id;
         returnCarried(room, player);
-        room.players = room.players.filter((p) => p.id !== player.id);
-        let roomClosed = false;
-        if (room.players.length === 0) {
-          rooms.delete(room.code); roomClosed = true;
-          return send(req, res, 200, { ok: true, left: true, roomClosed,
+        if (wasHost) {
+          // Anfitrião sair derruba a sala automaticamente: o outro
+          // jogador recebe sala_nao_encontrada no próximo sync e volta
+          // ao menu. Sem migração de anfitrião.
+          rooms.delete(room.code);
+          return send(req, res, 200, { ok: true, left: true, roomClosed: true,
             hostId: null, events: room.events.slice(-20) });
         }
-        const newHost = room.players[0];
-        room.notice = wasHost
-          ? `${player.name} saiu — ${newHost.name} é o novo anfitrião.`
-          : `${player.name} saiu da partida.`;
-        room.noticeSeq += 1;
-        if (room.pausedAt) shiftDeadlines(room, now - room.pausedAt);
-        if (wasHost) room.events.push({ kind: "host_migrated", newHostId: newHost.id });
+        room.players = room.players.filter((p) => p.id !== player.id);
+        if (room.players.length === 0) {
+          rooms.delete(room.code);
+          return send(req, res, 200, { ok: true, left: true, roomClosed: true,
+            hostId: null, events: room.events.slice(-20) });
+        }
+        // Segundo jogador sair encerra a partida, mas a sala continua:
+        // volta pro menu/lobby com o código pra outra pessoa entrar.
+        resetRoomToLobby(room,
+          `${player.name} saiu — partida encerrada. Sala ${room.code} aberta para outra pessoa entrar.`);
         const state = publicState(room);
-        return send(req, res, 200, { ok: true, left: true, roomClosed, state });
+        return send(req, res, 200, { ok: true, left: true, roomClosed: false, state });
       }
 
       return err(req, res, 404, "not_found");
