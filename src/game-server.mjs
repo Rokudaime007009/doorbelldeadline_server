@@ -302,6 +302,9 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
   }
 
   function startMatch(room) {
+    if (room.players.length > 1 && room.players[1].character === room.players[0].character) {
+      room.players[1].character = room.players[0].character === "dou" ? "ale" : "dou";
+    }
     room.players.forEach((p, i) => {
       const spawn = SPAWNS[i % SPAWNS.length] ?? SPAWNS[0];
       Object.assign(p, { x: spawn.x, z: spawn.z, rot: Math.PI, moving: false,
@@ -377,7 +380,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
         let players = 0;
         for (const r of rooms.values()) players += r.players.length;
         return send(req, res, 200, {
-          ok: true, service: "doorbell-deadline-server", version: "1.0.2",
+          ok: true, service: "doorbell-deadline-server", version: "1.0.3",
           deck: "oficial-20", ghostGraceSec: Math.round(ghostGraceMs / 1000),
           uptimeSec: Math.round((Date.now() - startedAt) / 1000),
           rooms: rooms.size, players,
@@ -438,7 +441,11 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
         const used = new Set(room.players.map((p) => p.colorIdx));
         let colorIdx = 0;
         while (used.has(colorIdx) && colorIdx < MAX_PLAYERS - 1) colorIdx++;
-        const player = makePlayer(body, colorIdx);
+        // Regra do Douglas: o segundo jogador entra sempre com o
+        // personagem que sobrou (anfitrião Dou -> entra Ale, e vice-versa),
+        // mesmo que tenha escolhido o mesmo no menu.
+        const taken = room.players[0]?.character === "dou" ? "dou" : "ale";
+        const player = makePlayer({ ...body, character: taken === "dou" ? "ale" : "dou" }, colorIdx);
         room.players.push(player);
         room.events.push({ kind: "player_joined", playerId: player.id });
         if (room.phase === "playing" && room.pausedAt) shiftDeadlines(room, now - room.pausedAt);
