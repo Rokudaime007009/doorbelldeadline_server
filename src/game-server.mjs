@@ -32,6 +32,7 @@
 // migra. Recusas de regra voltam com erro tipado + state (o cliente lê
 // ok:false sem lançar).
 import http from "node:http";
+import { gzipSync } from "node:zlib";
 import { randomUUID, randomInt, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
@@ -86,13 +87,16 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
   }
 
   function send(req, res, status, obj) {
+    const body = Buffer.from(JSON.stringify(obj));
+    const gz = body.length > 512 && /gzip/.test(req.headers["accept-encoding"] || "");
     res.writeHead(status, {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
+      ...(gz ? { "content-encoding": "gzip" } : {}),
       ...corsHeaders(req),
     });
-    res.end(JSON.stringify(obj));
+    res.end(gz ? gzipSync(body) : body);
   }
   const err = (req, res, status, code, extra = {}) => send(req, res, status, { error: code, ...extra });
 
@@ -238,9 +242,6 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
 
   function settle(room) {
     const now = Date.now();
-    if (room.pausedAt && now - room.pausedAt > 10 * 60_000) {
-      shiftDeadlines(room, now - room.pausedAt);
-    }
     if (room.phase === "playing" && !room.pausedAt && room.endsAt && now >= room.endsAt) {
       room.phase = "finished"; room.finishedAt = now;
       room.events.push({ kind: "time_up", score: room.score });
@@ -416,7 +417,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
         rooms.set(room.code, room);
         if (body.solo) startMatch(room);
         const state = publicState(room);
-        return send(req, res, 201, { code: room.code, playerId: player.id, token: player.token, ok: true, state, ...state });
+        return send(req, res, 201, { code: room.code, playerId: player.id, token: player.token, ok: true, state });
       }
 
       const room = rooms.get(String(parts[2] || "").toUpperCase());
@@ -446,7 +447,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
           if (target > room.activeTarget) { room.activeTarget = target; promoteTasks(room); }
         }
         const state = publicState(room);
-        return send(req, res, 200, { code: room.code, playerId: player.id, token: player.token, ok: true, state, ...state });
+        return send(req, res, 200, { code: room.code, playerId: player.id, token: player.token, ok: true, state });
       }
 
       // Demais rotas exigem auth (token secreto; playerId opcional).
@@ -459,11 +460,11 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
 
       if (req.method === "GET" && action === "state") {
         const state = publicState(room);
-        return send(req, res, 200, { ok: true, state, ...state });
+        return send(req, res, 200, { ok: true, state });
       }
       if (req.method === "POST" && action === "rejoin") {
         const state = publicState(room);
-        return send(req, res, 200, { code: room.code, playerId: player.id, ok: true, state, ...state });
+        return send(req, res, 200, { code: room.code, playerId: player.id, ok: true, state });
       }
 
       // Posição + heartbeat (polling); devolve o estado completo.
@@ -487,7 +488,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
         player.actionProgress = Number.isFinite(body.actionProgress)
           ? Math.min(1, Math.max(0, body.actionProgress)) : 0;
         const state = publicState(room);
-        return send(req, res, 200, { ok: true, state, ...state });
+        return send(req, res, 200, { ok: true, state });
       }
 
       // Start só no lobby (ou "jogar de novo" no finished): em partida
@@ -495,15 +496,15 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
       if (req.method === "POST" && action === "start") {
         if (hostOf(room)?.id !== player.id) {
           const state = publicState(room);
-          return send(req, res, 403, { ok: false, error: "somente_host", state, ...state });
+          return send(req, res, 403, { ok: false, error: "somente_host", state });
         }
         if (room.phase === "playing") {
           const state = publicState(room);
-          return send(req, res, 409, { ok: false, error: "partida_em_andamento", state, ...state });
+          return send(req, res, 409, { ok: false, error: "partida_em_andamento", state });
         }
         startMatch(room);
         const state = publicState(room);
-        return send(req, res, 200, { ok: true, state, ...state });
+        return send(req, res, 200, { ok: true, state });
       }
 
       // Pegar sacola/caixa: só tarefa marcada em stage pickup (ou a 2ª
@@ -515,7 +516,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
           player.carryCount < 2 && task.remaining > player.carryCount;
         const failPickup = (code) => {
           const state = publicState(room);
-          return send(req, res, 409, { ok: false, error: code, state, ...state });
+          return send(req, res, 409, { ok: false, error: code, state });
         };
         if (room.phase !== "playing") return failPickup("partida_nao_iniciada");
         if (!task || !task.active || (task.availableAt && task.availableAt > Date.now()))
@@ -530,7 +531,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
         player.carrySide = task.type === "compras" ? (secondBag ? "lr" : "r") : "";
         player.actionType = null; player.actionProgress = 0;
         const state = publicState(room);
-        return send(req, res, 200, { ok: true, state, ...state });
+        return send(req, res, 200, { ok: true, state });
       }
 
       if (req.method === "POST" && action === "tasks" && parts[5] === "complete") {
@@ -541,7 +542,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
         const fail = (code, extra = {}) => {
           const state = publicState(room);
           return send(req, res, 409, { ok: false, completed: false, points: 0,
-            error: code, ...extra, generated: null, message: null, state, ...state });
+            error: code, ...extra, generated: null, message: null, state });
         };
         // Mãos ocupadas/carry no servidor: dropoff exige pickup prévio
         // do próprio jogador; carregando, só o destino conclui.
@@ -581,7 +582,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
           room.score += perTrip;
           const state = publicState(room);
           return send(req, res, 200, { ok: true, completed: true, points: perTrip,
-            generated: null, message, state, ...state });
+            generated: null, message, state });
         }
 
         room.tasks = room.tasks.filter((t) => t.id !== task.id);
@@ -618,7 +619,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
         }
         const state = publicState(room);
         return send(req, res, 200, { ok: true, completed: true, points: totalPoints,
-          generated, message, state, ...state });
+          generated, message, state });
       }
 
       if (req.method === "POST" && action === "pause") {
@@ -626,18 +627,18 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
         if (body.paused) {
           if (room.phase !== "playing" || room.pausedAt) {
             const state = publicState(room);
-            return send(req, res, 200, { ok: room.pausedAt != null, state, ...state });
+            return send(req, res, 200, { ok: room.pausedAt != null, state });
           }
           if (present(room, now).length > 1) {
             const state = publicState(room);
-            return send(req, res, 200, { ok: false, state, ...state });
+            return send(req, res, 200, { ok: false, state });
           }
           room.pausedAt = now;
         } else if (room.pausedAt) {
           shiftDeadlines(room, now - room.pausedAt);
         }
         const state = publicState(room);
-        return send(req, res, 200, { ok: true, state, ...state });
+        return send(req, res, 200, { ok: true, state });
       }
 
       if (req.method === "POST" && action === "unstuck") {
@@ -647,7 +648,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
           const state = publicState(room);
           return send(req, res, 200, { ok: true, x: player.x, z: player.z, rot: player.rot,
             cooldownSecs: 0, message: null, teleportSeq: player.teleportSeq,
-            carryingReturned: false, state, ...state });
+            carryingReturned: false, state });
         }
         const sinceLast = player.unstuckAt ? now - player.unstuckAt : Infinity;
         if (sinceLast < 20_000) {
@@ -657,7 +658,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
             x: player.x, z: player.z, rot: player.rot,
             cooldownSecs: Math.ceil((20_000 - sinceLast) / 1000),
             message: "Desbugar de novo só daqui a pouco.",
-            teleportSeq: player.teleportSeq, carryingReturned: false, state, ...state });
+            teleportSeq: player.teleportSeq, carryingReturned: false, state });
         }
         const others = present(room, now).filter((p) => p.id !== player.id);
         const slot = FRONT_DOOR_SLOTS.find((c) =>
@@ -673,7 +674,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
           message: hadCarrying
             ? "Você voltou para a porta da frente. O item na mão voltou para o lugar dele."
             : "Você voltou para a porta da frente.",
-          state, ...state });
+          state });
       }
 
       if (req.method === "POST" && action === "leave") {
@@ -695,7 +696,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
         if (room.pausedAt) shiftDeadlines(room, now - room.pausedAt);
         if (wasHost) room.events.push({ kind: "host_migrated", newHostId: newHost.id });
         const state = publicState(room);
-        return send(req, res, 200, { ok: true, left: true, roomClosed, state, ...state });
+        return send(req, res, 200, { ok: true, left: true, roomClosed, state });
       }
 
       return err(req, res, 404, "not_found");
