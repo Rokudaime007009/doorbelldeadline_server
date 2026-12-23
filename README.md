@@ -11,7 +11,7 @@ depois que a Oracle passou a exigir pessoa jurídica no Brasil
 |---|---|
 | `render.yaml` | Receita do serviço no Render (Blueprint): plano Free, health check, comandos |
 | `package.json` | Node ≥ 20, **zero dependências**, `npm start` sobe o servidor |
-| `src/game-server.mjs` | Servidor de salas extraível (mesmo contrato do harness de QA) |
+| `src/game-server.mjs` | Servidor de salas extraível — **deck oficial de 20 tarefas** + lógica completa do jogo (rodada-15) |
 | `src/index.mjs` | Entrada: lê a porta de `process.env.PORT` (o Render injeta) |
 | `client/wake-up.mjs` | Trecho p/ o cliente acordar o servidor na tela de loading |
 
@@ -20,9 +20,10 @@ O servidor tem: health check em `/healthz`, CORS liberado para APK
 partida de 3 min, só tarefa marcada conclui, cadeias, desbugar com cooldown,
 pause solo, migração de host, reconexão com token, limpeza de fantasmas).
 
-> ⚠️ O deck de tarefas segue o contrato do harness de QA. Quando o servidor
-> oficial for exportado do artifact, trocamos o deck/coordenadas pelos dados
-> oficiais mantendo as rotas — o jogo não percebe a diferença.
+> ✅ Deck oficial dentro (rodada-15): 20 tarefas/stands reais exportados do
+> artifact, mesmas rotas + `tasks/:id/pickup`. **Falta push deste conteúdo no
+> repo `doorbelldeadline_server`** para o Render atualizar — até o push, o
+> serviço no ar ainda roda a versão anterior (deck do harness).
 
 ## Passo a passo para o Douglas (criar a conta e subir)
 

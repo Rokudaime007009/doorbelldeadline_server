@@ -17,7 +17,7 @@
 //   POST /api/rooms/:code/rejoin                 reconectar com o mesmo token
 //   GET  /healthz                                health check (Render + wake-up)
 //
-// Estado 100% em memória: partidas de 3 min, 2–4 jogadores. Se o processo
+// Estado 100% em memória: partidas de 3 min, 1–2 jogadores. Se o processo
 // reiniciar/dormir (Render Free), as salas somem — o cliente recebe
 // sala_nao_encontrada e volta ao menu com mensagem clara. Sem banco.
 // Regras idênticas ao artifact: só tarefa MARCADA pode ser feita, zona
@@ -37,7 +37,7 @@ import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 
 const MATCH_SEC = 180;
-const MAX_PLAYERS = 4;
+const MAX_PLAYERS = 2; // regra do Douglas: sala só p/ 2 jogadores
 const PRESENT_MS = 6000; // avatar "presente" na tela (heartbeat recente)
 const GHOST_GRACE_MS = 90_000; // sem heartbeat: mantém vaga/token por 90 s
 const BODY_LIMIT = 64 * 1024;
