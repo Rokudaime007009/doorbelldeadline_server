@@ -141,6 +141,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
   const bumpVersion = (room) => { room.version = (room.version || 1) + 1; };
 
   function resetRoomToLobby(room, noticeText) {
+    room.createdAt = Date.now(); room.updatedAt = Date.now();
     Object.assign(room, { phase: "lobby", score: 0, tasksDone: 0, tasks: [],
       doneTypes: [], spawnedTypes: [], bonusAwarded: false, activeTarget: 3,
       deckTotal: 0, endsAt: null, pausedAt: null, finishedAt: 0 });
@@ -375,7 +376,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
     for (const room of [...rooms.values()]) {
       pruneGhosts(room, t);
       if (!rooms.has(room.code)) continue;
-      if (room.phase === "lobby" && t - room.createdAt > LOBBY_TTL_MS) rooms.delete(room.code);
+      if (room.phase === "lobby" && t - Math.max(room.createdAt, room.updatedAt || 0) > LOBBY_TTL_MS) rooms.delete(room.code);
       else if (room.phase === "finished" && t - (room.finishedAt || t) > FINISHED_TTL_MS) rooms.delete(room.code);
       else if (t - room.updatedAt > 3 * 60 * 60_000) rooms.delete(room.code);
     }
