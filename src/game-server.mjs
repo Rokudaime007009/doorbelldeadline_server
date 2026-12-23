@@ -138,6 +138,8 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
   // Regra do Douglas: segundo jogador sair encerra a partida, mas a
   // sala continua — volta pro menu/lobby com o mesmo código pra outra
   // pessoa entrar. Anfitrião sair derruba a sala (ver leave/pruneGhosts).
+  const bumpVersion = (room) => { room.version = (room.version || 1) + 1; };
+
   function resetRoomToLobby(room, noticeText) {
     Object.assign(room, { phase: "lobby", score: 0, tasksDone: 0, tasks: [],
       doneTypes: [], spawnedTypes: [], bonusAwarded: false, activeTarget: 3,
@@ -149,6 +151,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
     room.notice = noticeText;
     room.noticeSeq += 1;
     room.events.push({ kind: "match_ended_room_open", code: room.code });
+    bumpVersion(room);
   }
 
   function pruneGhosts(room, now = Date.now()) {
@@ -218,7 +221,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
       if (activeCount >= room.activeTarget) break;
       if (task.active) continue;
       if (task.availableAt && task.availableAt > now) continue;
-      task.active = true; activeCount++;
+      task.active = true; activeCount++; bumpVersion(room);
     }
   }
 
@@ -231,6 +234,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
     if (pending) {
       pending.remaining += 1;
       pending.active = pending.active || canMark;
+      bumpVersion(room);
       return true;
     }
     room.doneTypes = room.doneTypes.filter((t) => t !== type);
@@ -244,6 +248,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
       availableAt: delayMs > 0 ? Date.now() + delayMs : null,
       createdAt: Date.now(),
     });
+    bumpVersion(room);
     promoteTasks(room);
     return true;
   }
@@ -259,6 +264,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
     if (room.phase === "playing" && !room.pausedAt && room.endsAt && now >= room.endsAt) {
       room.phase = "finished"; room.finishedAt = now;
       room.events.push({ kind: "time_up", score: room.score });
+      bumpVersion(room);
     }
     // Item carregado só volta à origem quando a graça do carregador
     // expira (pruneGhosts) ou ele sai/desbuga — não aos 6 s de ausência.
@@ -266,14 +272,22 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
     promoteTasks(room);
   }
 
-  function publicState(room) {
+  // Estado parcial no polling: se o cliente já tem esta versão
+  // estrutural (tarefas/deck/fase), manda só o dinâmico (jogadores,
+  // timer, placar). Corta a maior parte dos bytes a cada pos, sem
+  // plano pago. Qualquer mudança estrutural sobe room.version e o
+  // próximo pos volta completo.
+  function publicState(room, knownVersion = null) {
     settle(room);
+    const partial = knownVersion != null && knownVersion === (room.version || 1);
+    const r3 = (v) => Math.round(v * 1000) / 1000;
     const now = Date.now();
     const host = hostOf(room, now);
     const remainingSec = room.phase !== "playing" || !room.endsAt ? MATCH_SEC
       : Math.max(0, ((room.endsAt + (room.pausedAt ? now - room.pausedAt : 0)) - now) / 1000);
-    return {
+    const state = {
       code: room.code, phase: room.phase, status: room.phase,
+      stateVersion: room.version || 1, partial,
       hostId: host?.id ?? null,
       score: room.score, tasksDone: room.tasksDone,
       endsAt: room.endsAt ? room.endsAt + (room.pausedAt ? now - room.pausedAt : 0) : null,
@@ -282,9 +296,9 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
       players: room.players.map((p) => ({
         id: p.id, playerId: p.id, name: p.name, playerName: p.name,
         character: p.character, colorIdx: p.colorIdx,
-        x: p.x, z: p.z, rot: p.rot, rotY: p.rot, moving: p.moving,
+        x: r3(p.x), z: r3(p.z), rot: r3(p.rot), rotY: r3(p.rot), moving: p.moving,
         anim: p.actionType ?? (p.moving ? "walk" : "idle"),
-        carrying: p.carrying, actionType: p.actionType, actionProgress: p.actionProgress,
+        carrying: p.carrying, actionType: p.actionType, actionProgress: r3(p.actionProgress || 0),
         carryCount: p.carryCount, carrySide: p.carrySide,
         points: p.points, tasksDone: p.tasksDone,
         present: now - p.lastSeenAt < PRESENT_MS,
@@ -292,27 +306,32 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
         host: p.id === host?.id, isHost: p.id === host?.id,
         paused: p.paused, teleportSeq: p.teleportSeq,
       })),
-      tasks: room.tasks
+      activeTarget: room.activeTarget, soloPaused: room.pausedAt != null,
+      notice: room.notice, noticeSeq: room.noticeSeq,
+      events: room.events.slice(-20),
+    };
+    if (!partial) {
+      state.tasks = room.tasks
         .slice()
         .sort((a, b) => a.deckOrder - b.deckOrder || a.createdAt - b.createdAt)
         .map((t) => ({
           id: t.id, type: t.type, stage: t.stage, carrierId: t.carrierId,
           remaining: t.remaining, active: t.active, availableAt: t.availableAt,
-        })),
-      activeTasks: room.tasks.filter((t) => t.active).map((t) => {
+        }));
+      state.activeTasks = room.tasks.filter((t) => t.active).map((t) => {
         const def = TASK_BY_TYPE[t.type];
         const point = t.stage === "pickup" && def?.pickup ? def.pickup.marker : def?.marker;
         return { id: t.id, type: t.type, room: def?.room, x: point?.x, z: point?.z,
           radius: t.stage === "pickup" && def?.pickup?.radius ? def.pickup.radius : def?.interactRadius,
           points: def?.points, stage: t.stage, remaining: t.remaining };
-      }),
-      doneTypes: [...room.doneTypes], spawnedTypes: [...room.spawnedTypes],
-      houseReady: room.bonusAwarded, deckTotal: room.deckTotal,
-      activeTarget: room.activeTarget, soloPaused: room.pausedAt != null,
-      ghostGraceSec: Math.round(ghostGraceMs / 1000),
-      notice: room.notice, noticeSeq: room.noticeSeq,
-      events: room.events.slice(-20),
-    };
+      });
+      state.doneTypes = [...room.doneTypes];
+      state.spawnedTypes = [...room.spawnedTypes];
+      state.houseReady = room.bonusAwarded;
+      state.deckTotal = room.deckTotal;
+      state.ghostGraceSec = Math.round(ghostGraceMs / 1000);
+    }
+    return state;
   }
 
   function startMatch(room) {
@@ -330,6 +349,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
       endsAt: Date.now() + MATCH_SEC * 1000, finishedAt: 0 });
     createDeck(room, room.players.length);
     room.events.push({ kind: "started", players: room.players.length });
+    bumpVersion(room);
   }
 
   function nearStand(player, taskType, stage) {
@@ -429,7 +449,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
           score: 0, tasksDone: 0, doneTypes: [], spawnedTypes: [],
           bonusAwarded: false, activeTarget: 3, deckTotal: 0,
           endsAt: null, pausedAt: null, notice: "", noticeSeq: 0,
-          events: [], createdAt: Date.now(), updatedAt: Date.now(), finishedAt: 0,
+          events: [], version: 1, createdAt: Date.now(), updatedAt: Date.now(), finishedAt: 0,
         };
         rooms.set(room.code, room);
         if (body.solo) startMatch(room);
@@ -462,6 +482,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
         const player = makePlayer({ ...body, character: taken === "dou" ? "ale" : "dou" }, colorIdx);
         room.players.push(player);
         room.events.push({ kind: "player_joined", playerId: player.id });
+        bumpVersion(room);
         if (room.phase === "playing" && room.pausedAt) shiftDeadlines(room, now - room.pausedAt);
         if (room.phase === "playing") {
           const target = Math.min(MAX_PLAYERS, room.players.length) + 2;
@@ -508,7 +529,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
         player.actionType = actionType;
         player.actionProgress = Number.isFinite(body.actionProgress)
           ? Math.min(1, Math.max(0, body.actionProgress)) : 0;
-        const state = publicState(room);
+        const state = publicState(room, Number.isFinite(body.stateVersion) ? body.stateVersion : null);
         return send(req, res, 200, { ok: true, state });
       }
 
@@ -551,6 +572,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
         player.carryCount = secondBag ? player.carryCount + 1 : 1;
         player.carrySide = task.type === "compras" ? (secondBag ? "lr" : "r") : "";
         player.actionType = null; player.actionProgress = 0;
+        bumpVersion(room);
         const state = publicState(room);
         return send(req, res, 200, { ok: true, state });
       }
@@ -601,6 +623,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
           player.carrySide = player.carryCount > 0 ? "l" : "";
           player.actionType = null; player.actionProgress = 0;
           room.score += perTrip;
+          bumpVersion(room);
           const state = publicState(room);
           return send(req, res, 200, { ok: true, completed: true, points: perTrip,
             generated: null, message, state });
@@ -638,6 +661,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
           room.endsAt = Date.now(); room.finishedAt = Date.now();
           message = `A casa está pronta! Bônus de ${bonus} pontos.`;
         }
+        bumpVersion(room);
         const state = publicState(room);
         return send(req, res, 200, { ok: true, completed: true, points: totalPoints,
           generated, message, state });
@@ -655,8 +679,10 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
             return send(req, res, 200, { ok: false, state });
           }
           room.pausedAt = now;
+          bumpVersion(room);
         } else if (room.pausedAt) {
           shiftDeadlines(room, now - room.pausedAt);
+          bumpVersion(room);
         }
         const state = publicState(room);
         return send(req, res, 200, { ok: true, state });
