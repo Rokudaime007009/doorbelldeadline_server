@@ -1,0 +1,28 @@
+# DOORBELL DEADLINE — servidor de salas no Render (Blueprint)
+# Uso: no Render, New > Blueprint, conecte o repositório que contém esta pasta
+# e aponte o Blueprint Path para online-render/render.yaml (ou copie esta pasta
+# para a raiz de um repositório próprio do servidor — recomendado).
+# Plano Free: dorme após ~15 min sem tráfego e acorda em ~1 min (cold start).
+# A tela de loading de transição do jogo cobre a espera ("acordando o servidor…").
+services:
+  - type: web
+    name: doorbell-deadline-server
+    runtime: node
+    plan: free
+    # Região mais perto do Brasil entre as do Render (EUA leste).
+    region: virginia
+    # Se esta pasta não for a raiz do repo, descomente e ajuste:
+    # rootDir: online-render
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # Origens liberadas no CORS (APK Capacitor, PC/Electron, web).
+      # "*" libera qualquer origem — ok para salas entre amigos, sem cookies.
+      # Para restringir depois: "https://localhost,capacitor://localhost,https://seu-dominio"
+      - key: DD_CORS_ORIGINS
+        value: "*"
+      # A porta NÃO se define aqui: o Render injeta PORT e o servidor lê de process.env.PORT.
