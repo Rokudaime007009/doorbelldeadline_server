@@ -377,7 +377,7 @@ export function createGameServer({ staticDir = null, corsOrigins = process.env.D
         let players = 0;
         for (const r of rooms.values()) players += r.players.length;
         return send(req, res, 200, {
-          ok: true, service: "doorbell-deadline-server", version: "1.0.1",
+          ok: true, service: "doorbell-deadline-server", version: "1.0.2",
           deck: "oficial-20", ghostGraceSec: Math.round(ghostGraceMs / 1000),
           uptimeSec: Math.round((Date.now() - startedAt) / 1000),
           rooms: rooms.size, players,
